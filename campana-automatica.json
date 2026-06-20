@@ -1,0 +1,942 @@
+{
+  "name": "Campaña Automática de Leads con IA",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 12 * * *"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        300
+      ],
+      "id": "n1",
+      "name": "Trigger Diario"
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Hoja 1",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [120, 480],
+      "id": "n-leer-enviados",
+      "name": "Leer Enviados",
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const nichos = [\n  'Inmobiliarias y brokers',\n  'Clinicas y salud privada',\n  'Estudios juridicos',\n  'E-commerce y retail',\n  'Educacion y academias',\n  'Contadores y estudios contables',\n  'Constructoras y arquitectos',\n  'Logistica y distribucion',\n  'Agencias de marketing',\n  'Pymes industriales y manufactureras',\n  'Salones de belleza y peluquerias',\n  'Distribuidoras y mayoristas',\n  'Talleres mecanicos y automotriz',\n  'Gimnasios y centros de fitness',\n  'Restaurantes y gastronomia',\n  'Hoteles y turismo',\n  'Veterinarias y pet shops',\n  'Empresas de seguridad e instalaciones',\n  'Concesionarias de autos',\n  'Importadoras y comercio exterior',\n  'Agencias de viajes',\n  'Imprentas y graficas'\n];\nconst zonas = ['Buenos Aires','Cordoba','Rosario','Mendoza','La Plata','Mar del Plata','Tucuman','Salta','Santa Fe','San Juan','Neuquen','Bahia Blanca'];\n// Rota ciudad y pagina segun el dia -> cada corrida trae empresas NUEVAS.\nconst dia = Math.floor(Date.now() / 86400000);\nconst zona = zonas[dia % zonas.length];\nreturn nichos.map(nicho => ({\n  json: { nicho: nicho + ' ' + zona, query: nicho + ' ' + zona + ' empresa sitio web contacto' }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        300
+      ],
+      "id": "n2",
+      "name": "Generar Nichos"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://your-searxng-instance.example.com/search",
+        "sendHeaders": false,
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "q", "value": "={{ $json.query }}" },
+            { "name": "format", "value": "json" },
+            { "name": "engines", "value": "bing,duckduckgo,yahoo" },
+            { "name": "language", "value": "es-AR" }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        300
+      ],
+      "id": "n3",
+      "name": "Buscar en Tavily"
+    },
+    {
+      "parameters": {
+        "jsCode": "const tavilyResponses = $input.all();\nconst nichoItems = $('Generar Nichos').all();\n\nconst BLOCK = ['walmart','amazon','mercadolibre','linkedin','indeed','facebook','instagram','twitter','x.com','youtube','tiktok','wikipedia','microsoft','apple.com','glassdoor','computrabajo','bumeran','zonajobs','randstad','adecco','manpower','paginasamarillas','cylex','tripadvisor','despegar','clarin','infobae','lanacion','pagina12','ambito','reddit','gob.ar','telam','crunchbase','bloomberg','forbes','yelp','spotify','pinterest','google','bing.com','yahoo.com','duckduckgo','translate.goog','gstatic','googleusercontent','schema.org','w3.org','blogspot','wordpress.com','mozilla.org','archive.org'];\nconst BLOCK_PATH = ['/careers','/career','/jobs','/job/','/empleo','/empleos','/trabaja','/vacante','/vacantes'];\nconst MAX_LEADS = 120;\n\n// Dominios ya contactados (planilla leida en \"Leer Enviados\") -> no re-scrapear duplicados.\nlet yaDominios = new Set();\ntry {\n  for (const row of $('Leer Enviados').all()) {\n    let h = String(row.json.URL || row.json.url || '').toLowerCase().replace('https://','').replace('http://','').split('/')[0];\n    if (h.indexOf('www.') === 0) h = h.slice(4);\n    if (h) yaDominios.add(h);\n  }\n} catch (e) {}\n\nconst vistos = new Set();\nconst resultados = [];\nlet rawCount = 0;\n\nfor (let i = 0; i < tavilyResponses.length; i++) {\n  const nicho = (nichoItems[i] && nichoItems[i].json && nichoItems[i].json.nicho) ? nichoItems[i].json.nicho : 'Buenos Aires';\n  const results = (tavilyResponses[i] && tavilyResponses[i].json && tavilyResponses[i].json.results) ? tavilyResponses[i].json.results : [];\n  rawCount += results.length;\n  for (const r of results) {\n    if (resultados.length >= MAX_LEADS) break;\n    const rawUrl = r.url || r.link || '';\n    if (!rawUrl) continue;\n    const urlLow = rawUrl.toLowerCase();\n    let host = urlLow.replace('https://','').replace('http://','').split('/')[0];\n    if (host.indexOf('www.') === 0) host = host.slice(4);\n    if (!host) continue;\n    if (BLOCK.some(b => host.includes(b))) continue;\n    if (BLOCK_PATH.some(p => urlLow.includes(p))) continue;\n    if (yaDominios.has(host)) continue;\n    if (vistos.has(host)) continue;\n    vistos.add(host);\n    resultados.push({ json: {\n      url: rawUrl,\n      titulo: r.title || '',\n      tavily_content: (r.content || '').substring(0, 2500),\n      relevance_score: r.score || 0,\n      nicho: nicho,\n      servicio: 'Consultoría en IA, automatizaciones y agentes de IA para empresas',\n      remitente: 'Gonzalo - Varka Consultora de IA'\n    }});\n  }\n}\nif (resultados.length === 0) { throw new Error(rawCount === 0 ? 'La busqueda devolvio 0 resultados (revisar SearXNG/engines).' : ('Habia ' + rawCount + ' resultados pero el filtro los descarto todos.')); }\nreturn resultados;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        300
+      ],
+      "id": "n_aplanar",
+      "name": "Aplanar Leads"
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1040,
+        300
+      ],
+      "id": "n4",
+      "name": "Loop de URLs"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 15000,
+          "allowUnauthorizedCerts": true,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1300,
+        300
+      ],
+      "id": "n5",
+      "name": "Scrapear Web (solo emails)",
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const prevData = $('Loop de URLs').first().json;\nconst rawHtml = $input.first().json.data || '';\nconst textoCompleto = rawHtml + ' ' + (prevData.tavily_content || '');\nconst emailPattern = new RegExp('[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+[.][a-zA-Z]{2,}', 'g');\nconst emailsEncontrados = [...new Set(textoCompleto.match(emailPattern) || [])];\nconst descartados = ['sentry', 'example.com', 'schema.org', 'noreply', 'no-reply',\n  'wixpress', 'squarespace', '.png', '.jpg', '.gif', '.svg', 'emailprotected',\n  'email@', '@email', 'test@', '@test', 'info@info', '@domain'];\nlet emailsValidos = emailsEncontrados.filter(e =>\n  !descartados.some(d => e.toLowerCase().includes(d)) && e.includes('.')\n);\n// (sin fallback: solo se envia a emails reales encontrados en la web)\nconst ahora = new Date().toISOString().replace('T', ' ').slice(0, 16);\nreturn [{\n  json: {\n    url: prevData.url, titulo: prevData.titulo, texto_pagina: prevData.tavily_content,\n    todos_los_emails: emailsValidos, email_principal: emailsValidos[0] || null,\n    nicho: prevData.nicho, servicio: prevData.servicio, remitente: prevData.remitente,\n    'Fecha': ahora, 'URL': prevData.url, 'Empresa': prevData.titulo,\n    'Estado': 'Sin Email', 'Nicho': prevData.nicho\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        300
+      ],
+      "id": "n6",
+      "name": "Extraer Emails"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cond-email",
+              "leftValue": "={{ $json.email_principal }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1820,
+        300
+      ],
+      "id": "n7",
+      "name": "Tiene Email?"
+    },
+    {
+      "parameters": {
+        "jsCode": "const _emailBloq = ($input.first().json.email_principal || '').toLowerCase().trim();\n\nconst _sd = $getWorkflowStaticData('global');\nconst _hoy = new Date().toISOString().slice(0,10);\nif (_sd.fecha !== _hoy) { _sd.fecha = _hoy; _sd.enviados = 0; _sd.emailsHoy = []; }\n\n// === DEDUP + TOPE: si hay que saltear NO devolvemos [] (colgaria el loop):\n// marcamos _saltear y el IF \"Saltear?\" lo manda de vuelta al loop. ===\nlet _yaEnviados = [];\ntry {\n  _yaEnviados = $('Leer Enviados').all().map(i => String(i.json['Email'] || '').toLowerCase().trim()).filter(Boolean);\n} catch (e) { _yaEnviados = []; }\nconst _emailsHoy = _sd.emailsHoy || [];\nconst _dup = _emailBloq && (_yaEnviados.includes(_emailBloq) || _emailsHoy.includes(_emailBloq));\nconst _tope = (_sd.enviados || 0) >= 15;\nif (_dup || _tope) { return [{ json: { ...$input.first().json, _saltear: true } }]; }\n_sd.enviados = (_sd.enviados || 0) + 1;\n_sd.emailsHoy = [..._emailsHoy, _emailBloq];\n\nconst data = $input.first().json;\n\nconst systemPrompt = `Sos un experto en copywriting y ventas B2B en español rioplatense. Redactás emails de prospección personalizados que suenan a investigación real, no a plantilla genérica.\n\nReglas estrictas:\n- Sin asteriscos, sin markdown, sin emojis, sin bullets con guiones\n- Podés usar flechas (→) para listar puntos de dolor o beneficios, igual que en los ejemplos\n- El primer párrafo empieza con algo MUY específico que observaste en la web del prospecto. El elogio debe ser genuino y directo. NUNCA uses palabras como \"raro\", \"poco común\", \"no es lo habitual\", \"sorprende\", ni compares negativamente con otros del rubro. No hagas elogios con trampa del tipo \"X es raro en este sector\" porque implica que el sector es malo.\n- Segundo párrafo: identificás el problema concreto que tienen, sin que te lo pidan\n- Tercer párrafo: explicás la solución con datos concretos (horas liberadas, tiempo de implementación, ROI)\n- Cerrás con un CTA de 20 minutos esta semana\n- Firma: nombre, consultora (sin teléfono ni LinkedIn)\n- En TODO el email: hablás siempre de lo que se puede GANAR, nunca de lo que se está PERDIENDO. PROHIBIDO usar cualquier frase que implique pérdida o que prospectos eligen otro proveedor: 'perdiendo clientes', 'se van a otro lado', 'buscan otras opciones', 'llaman al competidor', 'eligen otra empresa', 'se van con otro', 'se pierden', 'no los captás', o cualquier variante. Tampoco decir que su equipo es lento, torpe, o que su proceso 'cuesta' o 'falla'. SIEMPRE reemplazá con framing positivo: 'hay potencial de capturar más X', 'podrían sumar Y sin esfuerzo adicional', 'esa demanda existe y tiene margen para crecer', 'el equipo recibiría leads ya listos para avanzar'.\n- Tono: directo, consultivo, sin sonar a vendedor\n- Varia el tipo de solucion segun el contexto de la empresa:\n  Si tiene alto volumen de consultas/ventas inbound: propone agente de IA (WhatsApp o web)\n  Si tiene procesos operativos repetitivos (logistica, contabilidad, legal, manufactura, RRHH): propone automatizaciones con IA\n  Si busca adopcion estrategica de IA en varias areas: propone consultoria en IA\n  Podes combinar dos cuando tiene sentido. NUNCA uses WhatsApp como solucion default si el contexto no lo justifica`;\n\nconst ex1Input = `Nombre: TuOdonto\nWeb: tuodonto.com.ar\nDescripción: Clínica odontológica en Recoleta, Buenos Aires. Tratamientos de implantes, carillas y diseño de sonrisa.\nContenido web: Clínica especializada en odontología estética. Contacto solo por WhatsApp. Tratamientos premium: implantes desde $800 USD, carillas, Invisalign, diseño de sonrisa.\n\nMi servicio: Implementamos asistentes de IA para WhatsApp que atienden pacientes 24 horas, califican su interés y agendan turnos automáticamente sin intervención humana.\nMe llamo: Gonzalo - Varka Consultora de IA`;\n\nconst ex1Output = `ASUNTO: Vi algo en la web de TuOdonto que me gustaría mostrarte\n\nHola equipo de TuOdonto,\n\nEntré a su sitio web hace unos minutos. Tienen algo que muy pocas clínicas en Recoleta logran transmitir: confianza y modernidad desde el primer clic.\n\nNotamos algo concreto: el único canal de contacto es WhatsApp, y hay pacientes que escriben fuera del horario o los fines de semana y esperan hasta el lunes para recibir respuesta. Esa demanda existe — y hoy hay margen para capturarla de forma automática.\n\nLo que hacemos nosotros es simple: implementamos un asistente de IA que atiende ese WhatsApp las 24 horas. Responde consultas frecuentes, califica el interés del paciente (implante vs. limpieza, por ejemplo) y agenda el turno directo en el calendario — sin intervención humana.\n\nPara una clínica con su perfil de tratamientos (implantes, carillas, diseño de sonrisa), donde cada paciente nuevo vale entre $500 y $3.000 USD, sumar 3 o 4 pacientes nuevos por mes que hoy consultan fuera del horario paga la implementación entera.\n\n¿Tienen 20 minutos esta semana para ver una demo con un caso real de una clínica odontológica?\n\nSaludos,\nGonzalo\nVarka · Consultora de IA`;\n\nconst ex2Input = `Nombre: Estudio Gutierrez & Asociados\nWeb: estudiogutierrez.com.ar\nDescripcion: Estudio contable en Palermo con mas de 15 anos de experiencia. Liquidacion de sueldos, balances, impuestos AFIP, asesoramiento fiscal para pymes.\nContenido web: Equipo de 8 contadores. Clientes: mas de 200 pymes activas. Servicios: liquidacion de sueldos, balances anuales, presentaciones AFIP, asesoramiento tributario. Contacto por email o telefono.\n\nMi servicio: Implementamos automatizaciones con IA para estudios y empresas: generacion automatica de informes, alertas de vencimientos, procesamiento de documentacion y flujos de aprobacion.\nMe llamo: Gonzalo - Varka Consultora de IA`;\n\nconst ex2Output = `ASUNTO: Algo sobre como manejan los vencimientos AFIP en el estudio\n\nHola equipo de Estudio Gutierrez,\n\nEstuve revisando su web y hay algo que me llamo la atencion: tienen mas de 200 pymes activas como clientes. Eso implica coordinar vencimientos, presentaciones y documentacion de forma simultanea para todos ellos, todos los meses.\n\nJustamente en estudios con ese volumen, el punto de mayor carga suele estar en las tareas repetitivas: recordar a clientes que suban documentacion, controlar fechas de AFIP, generar borradores de liquidacion. Es tiempo que los contadores podrian estar usando en trabajo de mayor valor.\n\nLo que implementamos es un sistema de automatizaciones con IA que:\n\n→ Monitorea y alerta automaticamente los vencimientos AFIP de cada cliente segun su actividad\n→ Solicita documentacion a clientes de forma automatica via email o WhatsApp y hace seguimiento\n→ Genera borradores de informes y liquidaciones a partir de los datos cargados, listos para revision del contador\n\nPara un estudio con 200 clientes activos, automatizar el 30% de ese flujo administrativo libera horas por semana que hoy van a seguimiento manual. Lo implementamos en 3 a 4 semanas, sin cambiar el software que ya usan.\n\n¿Tienen 20 minutos esta semana para ver un caso concreto aplicado a un estudio contable?\n\nSaludos,\nGonzalo\nVarka · Consultora de IA`;\n\nconst userPrompt = `Información de la empresa prospecto:\nNombre/Título web: ${data.titulo}\nURL: ${data.url}\nContenido de su sitio web: ${data.texto_pagina}\n\nMi servicio que ofrezco: ${data.servicio}\nMe llamo / mi empresa: ${data.remitente}\n\nRedactá el email de prospección personalizado siguiendo exactamente la estructura, el tono y el estilo de los ejemplos anteriores. Adaptá el contenido 100% a esta empresa específica — nada genérico.\nPrimera línea obligatoria: ASUNTO: [asunto personalizado]\nLuego el cuerpo del email.`;\n\nreturn [{\n  json: {\n    ...data,\n    claude_payload: {\n      model: 'claude-haiku-4-5-20251001',\n      max_tokens: 1024,\n      system: systemPrompt,\n      messages: [\n        { role: 'user', content: ex1Input },\n        { role: 'assistant', content: ex1Output },\n        { role: 'user', content: ex2Input },\n        { role: 'assistant', content: ex2Output },\n        { role: 'user', content: userPrompt }\n      ]\n    }\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2080,
+        160
+      ],
+      "id": "n8",
+      "name": "Preparar Prompt Claude"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-saltear",
+              "leftValue": "={{ $json._saltear }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2280, 160],
+      "id": "n-saltear",
+      "name": "Saltear?"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "={{ $env.ANTHROPIC_API_KEY }}"
+            },
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            },
+            {
+              "name": "content-type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json.claude_payload) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2340,
+        160
+      ],
+      "id": "n9",
+      "name": "Claude - Generar Email"
+    },
+    {
+      "parameters": {
+        "jsCode": "const claudeData = $input.first().json;\nconst leadData = $('Preparar Prompt Claude').first().json;\n\nconst contenido = claudeData.content?.[0]?.text || '';\nconst lineas = contenido.split('\\n').map(l => l.trim()).filter(Boolean);\n\nconst lineaAsunto = lineas.find(l => /^ASUNTO:/i.test(l)) || '';\nconst asunto = lineaAsunto.replace(/^ASUNTO:/i, '').trim() || `Propuesta para ${leadData.titulo}`;\nconst lineasCuerpo = lineas.filter(l => !/^ASUNTO:/i.test(l));\n\nconst parrafosHtml = lineasCuerpo\n  .map(l => `<p style=\"margin:0 0 16px 0;color:#1a2e25;font-size:15px;line-height:1.7;font-family:Arial,sans-serif;\">${l}</p>`)\n  .join('');\n\nconst logoSvg = `<svg width=\"32\" height=\"32\" viewBox=\"0 0 28 28\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M6 22 L14 6 L22 22\" stroke=\"#5DCAA5\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M9 16 L19 16\" stroke=\"#5DCAA5\" stroke-width=\"2\" stroke-linecap=\"round\"/><circle cx=\"14\" cy=\"6\" r=\"2\" fill=\"#1D9E75\"/></svg>`;\n\nconst htmlEmail = `<!DOCTYPE html>\n<html lang=\"es\">\n<head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>\n<body style=\"margin:0;padding:0;background:#f0f5f2;font-family:Arial,sans-serif;\">\n<table width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"background:#f0f5f2;padding:32px 0;\">\n  <tr><td align=\"center\">\n    <table width=\"600\" cellpadding=\"0\" cellspacing=\"0\" border=\"0\" style=\"max-width:600px;width:100%;\">\n\n      <tr>\n        <td style=\"background:#0A1F16;border-radius:12px 12px 0 0;padding:24px 36px;\">\n          <table cellpadding=\"0\" cellspacing=\"0\" border=\"0\"><tr>\n            <td style=\"vertical-align:middle;padding-right:10px;\">${logoSvg}</td>\n            <td style=\"vertical-align:middle;\"><span style=\"font-family:Georgia,serif;font-size:22px;color:#E1F5EE;letter-spacing:-0.02em;\">varka</span></td>\n          </tr></table>\n        </td>\n      </tr>\n\n      <tr>\n        <td style=\"background:#ffffff;padding:40px 36px 24px;\">\n          ${parrafosHtml}\n        </td>\n      </tr>\n\n      <tr>\n        <td style=\"background:#ffffff;padding:8px 36px 40px;text-align:center;\">\n          <a href=\"https://cal.com/consultora-varka/diagnostico-gratuito\" target=\"_blank\" style=\"display:inline-block;background:#1D9E75;color:#ffffff;font-family:Arial,sans-serif;font-size:15px;font-weight:600;text-decoration:none;padding:14px 26px;border-radius:8px;margin:0 5px 10px;\">Agendá tu diagnóstico</a>\n        </td>\n      </tr>\n\n      <tr>\n        <td style=\"background:#f0f5f2;border-radius:0 0 12px 12px;padding:20px 36px;text-align:center;border-top:1px solid #dce8e1;\">\n          <p style=\"margin:0;font-size:12px;color:#7a9a8a;font-family:Arial,sans-serif;\"><a href=\"https://varka.tech\" target=\"_blank\" style=\"color:#1D9E75;text-decoration:none;\">varka.tech</a> &middot; Automatización con IA</p>\n        </td>\n      </tr>\n\n    </table>\n  </td></tr>\n</table>\n</body></html>`;\n\nconst ahora = new Date().toISOString().replace('T', ' ').slice(0, 16);\n\nreturn [{\n  json: {\n    email_principal: leadData.email_principal,\n    asunto_email: asunto,\n    cuerpo_email: htmlEmail,\n    'Fecha': ahora,\n    'URL': leadData.url,\n    'Empresa': leadData.titulo,\n    'Email': leadData.email_principal,\n    'Todos los emails': (leadData.todos_los_emails || []).join(', '),\n    'Email Generado': lineasCuerpo.join('\\n\\n'),\n    'Asunto enviado': asunto,\n    'Estado': 'Enviado',\n    'Nicho': leadData.nicho,\n    'Tokens Claude': claudeData.usage?.output_tokens || 0\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2600,
+        160
+      ],
+      "id": "n10",
+      "name": "Parsear Email Claude"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.resend.com/emails",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Authorization", "value": "=Bearer {{ $env.RESEND_API_KEY }}" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify({from:'Varka <consultas@varka.tech>',to:[$json.email_principal],subject:$json.asunto_email,html:$json.cuerpo_email,headers:{'List-Unsubscribe':'<mailto:consultas@varka.tech?subject=Baja>'} }) }}"
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        160
+      ],
+      "id": "n11",
+      "name": "Enviar Email",
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Hoja 1",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Fecha": "={{ $json['Fecha'] }}",
+            "URL": "={{ $json['URL'] }}",
+            "Empresa": "={{ $json['Empresa'] }}",
+            "Email": "={{ $json['Email'] }}",
+            "Asunto enviado": "={{ $json['Asunto enviado'] }}",
+            "Email Generado": "={{ $json['Email Generado'] }}",
+            "Estado": "={{ $json['Estado'] }}",
+            "Nicho": "={{ $json['Nicho'] }}",
+            "Tokens Claude": "={{ $json['Tokens Claude'] }}"
+          },
+          "schema": [
+            {
+              "id": "Fecha",
+              "displayName": "Fecha",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "URL",
+              "displayName": "URL",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "Empresa",
+              "displayName": "Empresa",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "Asunto enviado",
+              "displayName": "Asunto enviado",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "Email Generado",
+              "displayName": "Email Generado",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "Estado",
+              "displayName": "Estado",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "Nicho",
+              "displayName": "Nicho",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "Tokens Claude",
+              "displayName": "Tokens Claude",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        3120,
+        160
+      ],
+      "id": "n12",
+      "name": "Log - Enviado",
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Hoja 1",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Fecha": "={{ $json['Fecha'] }}",
+            "URL": "={{ $json['URL'] }}",
+            "Empresa": "={{ $json['Empresa'] }}",
+            "Email": "={{ $json['Email'] }}",
+            "Estado": "Sin Email",
+            "Nicho": "={{ $json['Nicho'] }}"
+          },
+          "schema": [
+            {
+              "id": "Fecha",
+              "displayName": "Fecha",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "URL",
+              "displayName": "URL",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "Empresa",
+              "displayName": "Empresa",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "Email",
+              "displayName": "Email",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "Estado",
+              "displayName": "Estado",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            },
+            {
+              "id": "Nicho",
+              "displayName": "Nicho",
+              "type": "string",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": false,
+              "removed": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.4,
+      "position": [
+        2080,
+        460
+      ],
+      "id": "n13",
+      "name": "Log - Sin Email",
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "unit": "seconds",
+        "amount": 5
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3380,
+        160
+      ],
+      "id": "n14",
+      "name": "Esperar 5s"
+    },
+    {
+      "parameters": {
+        "unit": "seconds",
+        "amount": 2
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2340,
+        460
+      ],
+      "id": "n15",
+      "name": "Esperar 2s"
+    },
+    {
+      "id": "preparar-log",
+      "name": "Preparar Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2990,
+        160
+      ],
+      "continueOnFail": true,
+      "parameters": {
+        "jsCode": "// $json aqui es la respuesta de Gmail (id, threadId, labelIds).\n// Rescatamos los datos del lead desde el nodo anterior al envio.\nconst lead = $('Parsear Email Claude').first().json;\nreturn [{json: {\n  'Fecha':          lead['Fecha']          || '',\n  'URL':            lead['URL']            || '',\n  'Empresa':        lead['Empresa']        || '',\n  'Email':          lead['Email']          || '',\n  'Asunto enviado': lead['Asunto enviado'] || '',\n  'Email Generado': lead['Email Generado'] || '',\n  'Estado':         lead['Estado']         || 'Enviado',\n  'Nicho':          lead['Nicho']          || '',\n  'Tokens Claude':  lead['Tokens Claude']  || 0\n}}];"
+      }
+    },
+    {
+      "id": "prep-log-sin-email",
+      "name": "Preparar Log Sin Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1950,
+        460
+      ],
+      "continueOnFail": true,
+      "parameters": {
+        "jsCode": "// Limpia $json para que Log - Sin Email solo escriba las columnas que queremos.\n// Si $json tiene campos extra (url, titulo, etc.) n8n los escribe igual a columnas existentes.\nconst d = $input.first().json;\nreturn [{json: {\n  'Fecha':   d['Fecha']   || '',\n  'URL':     d['URL']     || d['url']     || '',\n  'Empresa': d['Empresa'] || d['titulo']  || '',\n  'Email':   d['Email']   || d['email_principal'] || '',\n  'Estado':  'Sin Email',\n  'Nicho':   d['Nicho']   || d['nicho']   || '',\n}}];"
+      }
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url.split('/').slice(0,3).join('/') + '/contacto' }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "ca-scrap-cont-001",
+      "name": "Scrapear Contacto",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2080, 460],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const respuesta = $input.first().json;\nconst d = $('Extraer Emails').first().json;\n\nconst html = String(respuesta.data || respuesta.body || respuesta.html || '');\n\nconst emailRegex = /[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,6}/g;\nconst allEmails = html.match(emailRegex) || [];\n\nconst EXCLUDED = ['noreply','no-reply','donotreply','@sentry','@example','@test','wixpress','example.com','test.com','your@','email@','user@'];\nconst unique = [...new Set(allEmails.map(e => e.toLowerCase()))];\nconst validEmails = unique.filter(e => !EXCLUDED.some(p => e.includes(p)) && e.length < 80);\n\nconst PREFERRED = ['info@','contacto@','hola@','ventas@','marketing@','admin@','gerencia@','consultas@','mail@','comercial@'];\nconst preferred = validEmails.filter(e => PREFERRED.some(p => e.startsWith(p)));\nconst others = validEmails.filter(e => !preferred.includes(e));\nconst sortedEmails = [...preferred, ...others];\n\nconst ahora = new Date().toISOString().replace('T', ' ').slice(0, 16);\nreturn [{ json: {\n  url: d.url || '', titulo: d.titulo || '', texto_pagina: d.texto_pagina || '',\n  todos_los_emails: sortedEmails, email_principal: sortedEmails[0] || null,\n  nicho: d.nicho, servicio: d.servicio, remitente: d.remitente,\n  'Fecha': ahora, 'URL': d.url || '', 'Empresa': d.titulo || '',\n  'Email': sortedEmails[0] || '', 'Estado': 'Sin Email', 'Nicho': d.nicho\n}}];"
+      },
+      "id": "ca-extr-cont-001",
+      "name": "Extraer Emails Contacto",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2340, 460]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "cond-email-2",
+              "leftValue": "={{ $json.email_principal }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ca-tiene-email2-001",
+      "name": "Tiene Email 2?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2600, 460]
+    }
+  ],
+  "connections": {
+    "Trigger Diario": {
+      "main": [
+        [
+          {
+            "node": "Leer Enviados",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer Enviados": {
+      "main": [
+        [
+          {
+            "node": "Generar Nichos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generar Nichos": {
+      "main": [
+        [
+          {
+            "node": "Buscar en Tavily",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar en Tavily": {
+      "main": [
+        [
+          {
+            "node": "Aplanar Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aplanar Leads": {
+      "main": [
+        [
+          {
+            "node": "Loop de URLs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop de URLs": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Scrapear Web (solo emails)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scrapear Web (solo emails)": {
+      "main": [
+        [
+          {
+            "node": "Extraer Emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraer Emails": {
+      "main": [
+        [
+          {
+            "node": "Tiene Email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tiene Email?": {
+      "main": [
+        [
+          {
+            "node": "Preparar Prompt Claude",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Scrapear Contacto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scrapear Contacto": {
+      "main": [
+        [
+          {
+            "node": "Extraer Emails Contacto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraer Emails Contacto": {
+      "main": [
+        [
+          {
+            "node": "Tiene Email 2?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tiene Email 2?": {
+      "main": [
+        [
+          {
+            "node": "Preparar Prompt Claude",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar Log Sin Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Prompt Claude": {
+      "main": [
+        [
+          {
+            "node": "Saltear?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Saltear?": {
+      "main": [
+        [
+          {
+            "node": "Loop de URLs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Claude - Generar Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude - Generar Email": {
+      "main": [
+        [
+          {
+            "node": "Parsear Email Claude",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsear Email Claude": {
+      "main": [
+        [
+          {
+            "node": "Enviar Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar Email": {
+      "main": [
+        [
+          {
+            "node": "Preparar Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log - Enviado": {
+      "main": [
+        []
+      ]
+    },
+    "Log - Sin Email": {
+      "main": [
+        [
+          {
+            "node": "Esperar 2s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Esperar 5s": {
+      "main": [
+        [
+          {
+            "node": "Loop de URLs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Esperar 2s": {
+      "main": [
+        [
+          {
+            "node": "Loop de URLs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Log": {
+      "main": [
+        [
+          {
+            "node": "Log - Enviado",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Esperar 5s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Log Sin Email": {
+      "main": [
+        [
+          {
+            "node": "Log - Sin Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "4",
+  "meta": {
+    "instanceId": "n8n-lead-generation"
+  },
+  "id": "campana-automatica-ai",
+  "tags": [
+    {
+      "name": "leads"
+    },
+    {
+      "name": "ia"
+    },
+    {
+      "name": "claude"
+    },
+    {
+      "name": "tavily"
+    }
+  ]
+}
